@@ -40,18 +40,34 @@ export class SessionStore {
 		try { this.FS.unlink(`${SESSION_DIR}/${name}`); } catch { /* 存在しない場合は無視する */ }
 	}
 
-	/** PHP が作成、変更、削除したセッションを R2 に反映する */
+	/**
+	 * 未ログインの閲覧で作成された空のセッションを削除し、その Cookie を応答から除く。
+	 * 描画結果をキャッシュできるようにし、R2 への不要な書き込みを防ぐ。
+	 */
+	discardEmpty(headers) {
+		const empty = new Set();
+		for (const name of this.FS.readdir(SESSION_DIR)) {
+			if (!name.startsWith('sess_')) continue;
+			if (this.FS.stat(`${SESSION_DIR}/${name}`).size) continue;
+			this.FS.unlink(`${SESSION_DIR}/${name}`);
+			empty.add(name.slice('sess_'.length));
+		}
+		if (!empty.size) return;
+		const cookies = headers.getSetCookie();
+		headers.delete('set-cookie');
+		for (const c of cookies) {
+			const id = c.match(/^PHPSESSID=([^;]*)/)?.[1];
+			if (!empty.has(id)) headers.append('set-cookie', c);
+		}
+	}
+
+	/** PHP が作成、変更、削除したセッションを R2 に反映する（事前に discardEmpty を呼ぶこと） */
 	async save(bucket) {
 		const present = new Set();
 		const tasks = [];
 		for (const name of this.FS.readdir(SESSION_DIR)) {
 			if (!name.startsWith('sess_')) continue;
 			const content = this.FS.readFile(`${SESSION_DIR}/${name}`);
-			if (!content.byteLength) {
-				// 空のセッション（未ログイン）は保存しない
-				this.FS.unlink(`${SESSION_DIR}/${name}`);
-				continue;
-			}
 			present.add(name);
 			const prev = this.known.get(name);
 			// 内容が同じ場合は書き込まない（session.lazy_write でも mtime は更新されるため、内容で比較する）

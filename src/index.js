@@ -160,6 +160,7 @@ async function handle({request, url, body, form, env, ctx, php, state, sessions,
 
 		const result = await php.run(cgiEnv(request, url, body, env), body);
 		if (result.exitCode !== 0) console.error('php-cgi exit code', result.exitCode);
+		sessions.discardEmpty(result.headers);
 		await sessions.save(bucket);
 
 		let changes;
@@ -193,13 +194,13 @@ async function handle({request, url, body, form, env, ctx, php, state, sessions,
 			const targets = [new URL('/', url), new URL('/?RecentChanges', url)];
 			const location = result.headers.get('location');
 			if (location) targets.push(new URL(location, url));
-			ctx.waitUntil(exclusive(() => prerender({targets, env, php, state})).catch(e => console.warn('prerender failed', e)));
+			ctx.waitUntil(exclusive(() => prerender({targets, env, php, state, sessions})).catch(e => console.warn('prerender failed', e)));
 		}
 		return buildResponse(request, entry, 'php');
 	}
 }
 
-async function prerender({targets, env, php, state}) {
+async function prerender({targets, env, php, state, sessions}) {
 	const bucket = env.WIKI;
 	const seen = new Set();
 	for (const target of targets) {
@@ -212,6 +213,7 @@ async function prerender({targets, env, php, state}) {
 		const request = new Request(target, {headers: {'user-agent': 'Mozilla/5.0 (prerender)'}});
 		await state.ensure(bucket, lazyMatcher(target, new URLSearchParams(), false, state));
 		const result = await php.run(cgiEnv(request, target, new Uint8Array(0), env), new Uint8Array(0));
+		sessions.discardEmpty(result.headers);
 		const changes = state.diff();
 		if (hasChanges(changes)) {
 			// キャッシュの再生成などで書き込みが発生した場合は保存のみ行い、描画結果は使用しない

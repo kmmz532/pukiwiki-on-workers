@@ -42,6 +42,7 @@ Workers は実行時の wasm コンパイルを禁止しているため、`scrip
 - `dlopen` する共有ライブラリ（mbstring、oniguruma、zlib）には、wrangler でコンパイル済みの `WebAssembly.Module` を渡す。
 - Workers では CPU 実行中に時計が進まず `uniqid()` などが待ち続けるため、glue の時計関数（`_emscripten_get_now`、`_emscripten_date_now`）を読み出すたびにわずかに進める。
 - `addFunction` が生成する関数ラッパーの wasm はビルド時に事前生成し、未知のシグネチャがログに `関数シグネチャ "…" が事前生成されていません` と出力された場合は、`scripts/harvest-signatures.mjs` に該当する操作を追加して再ビルドする。
+- 未ログインの閲覧で PukiWiki が作成する空のセッションは、Worker 側で破棄して Cookie を応答から除き、PukiWiki 本体には変更を加えない。
 
 ## 開発
 ```sh
