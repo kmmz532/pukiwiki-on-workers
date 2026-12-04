@@ -20,6 +20,7 @@ src/
 scripts/
   build.mjs - glue へのパッチ適用、PukiWiki の梱包、静的ファイルの配置による build/ の生成
   harvest-signatures.mjs - Node 上で PukiWiki を実行して行う、関数ラッパーの wasm と OPcache の事前生成
+  deploy.mjs - SITE_DOMAIN をカスタムドメインに指定した wrangler deploy の実行
 ```
 
 ### R2 のレイアウト
@@ -58,6 +59,8 @@ npx wrangler r2 bucket create pukiwiki
 npx wrangler r2 bucket lifecycle add pukiwiki expire-sessions sessions/ --expire-days 2
 npm run deploy
 ```
+
+カスタムドメインは、`.env`（`.env.example` を参照）または Cloudflare の Build variables に `SITE_DOMAIN` として設定する。
 
 管理者パスワードは、手元では `.env` に、本番では Cloudflare の Worker の Variables and Secrets に `PUKIWIKI_ADMINPASS` として設定する。
 

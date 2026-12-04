@@ -5,7 +5,7 @@
   "scripts": {
     "build": "node scripts/build.mjs && node scripts/harvest-signatures.mjs",
     "dev": "npm run build && wrangler dev",
-    "deploy": "npm run build && wrangler deploy"
+    "deploy": "npm run build && node scripts/deploy.mjs"
   },
   "dependencies": {
     "php-cgi-wasm": "^0.2.0",
