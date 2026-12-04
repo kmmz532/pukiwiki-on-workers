@@ -117,6 +117,9 @@ fs.writeFileSync(path.join(publicOut, '_headers'), [
 	'',
 ].join('\n'));
 
+// クローラーに、PHP の実行が必要な閲覧以外の画面を巡回させない
+fs.copyFileSync(path.join(root, 'config', 'robots.txt'), path.join(publicOut, 'robots.txt'));
+
 // 初期ページの更新日時はデプロイ時刻とする
 const now = Date.now();
 for (const f of seed) f.t = now;

@@ -1,0 +1,4 @@
+User-agent: *
+Disallow: /*cmd=
+Disallow: /*plugin=
+Allow: /*plugin=ref&

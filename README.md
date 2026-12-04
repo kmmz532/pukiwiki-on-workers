@@ -10,6 +10,7 @@ config/
   settings.js - PHP のバージョン、キャッシュ、R2 の確認間隔など、ビルドと Worker で共通の設定
   php.ini - PHP の設定
   pukiwiki.override.php - ビルド時に pukiwiki.ini.php の末尾へ追加する PukiWiki の設定
+  robots.txt - 閲覧以外の画面の巡回をクローラーに断る robots.txt
 src/
   index.js - リクエストの直列化、添付画像の配信、競合時の再実行を担う Worker のエントリ
   cache.js - メモリと Cache API による描画結果のキャッシュ
@@ -42,6 +43,7 @@ scripts/
 - isolate の起動時に PHP を立ち上げて代表的なページを描画し、wasm の遅延コンパイルを済ませる（起動時の処理は約 230 ms で、Workers の起動時間の上限に注意する）。
 - skin/ と image/ の静的ファイルは、Static Assets から直接返す。
 - 添付画像（`?plugin=ref`）は PHP を通さずに R2 から直接返し、閲覧制限（`$read_auth`）を使用する場合は `config/settings.js` の `DIRECT_ATTACH` を false にする。
+- `robots.txt` で、PHP の実行が必要な閲覧以外の画面（`cmd=`、`plugin=`）の巡回をクローラーに断る。
 
 ### Workers 向けの対応
 Workers は実行時の wasm コンパイルを禁止しているため、`scripts/build.mjs` で php-cgi の glue にパッチを適用している。
