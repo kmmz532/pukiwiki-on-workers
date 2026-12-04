@@ -64,6 +64,13 @@ npm run deploy
 
 管理者パスワードは、手元では `.env` に、本番では Cloudflare の Worker の Variables and Secrets に `PUKIWIKI_ADMINPASS` として設定する。
 
+### Cloudflare の Git 連携
+| 項目 | 設定値 |
+| --- | --- |
+| ビルドコマンド | `npm run build` |
+| デプロイコマンド | `npx wrangler deploy`（`SITE_DOMAIN` を使用する場合は `node scripts/deploy.mjs`） |
+| プレビュービルド | 無効（プレビュー版も本番と同じ R2 バケットを使用するため） |
+
 ## 制限
 - PHP インスタンスが1つであるため、isolate 内のリクエストは直列に処理する。
 - 閲覧時の R2 の確認を間引いているため、他の isolate での更新は最大1.5秒遅れて反映される場合がある。
