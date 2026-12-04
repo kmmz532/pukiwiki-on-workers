@@ -10,6 +10,7 @@ const out = path.join(root, 'build'); // build/ - app.bin（PukiWiki のコー�
 const phpOut = path.join(out, 'php'); // build/php/ - php-cgi-wasm の glue（パッチ適用済み）、wasm、共有ライブラリの出力先
 const publicOut = path.join(out, 'public'); // build/public/ - Static Assets として配信するファイルの出力先
 const wikiSrc = path.join(root, 'pukiwiki'); // PukiWiki 本体
+const overrideSrc = path.join(root, 'config', 'pukiwiki.override.php'); // pukiwiki.ini.php の末尾に追加する設定
 
 const STATIC_EXT = new Set(['.css', '.js', '.png', '.gif', '.jpg', '.jpeg', '.ico', '.svg', '.webp']);
 const IGNORE = new Set(['.htaccess', 'index.html', '.gitkeep']);
@@ -92,7 +93,12 @@ function walk(dir) {
 
 		const rel = path.relative(wikiSrc, full).split(path.sep).join('/');
 		const isData = DATA_DIRS.includes(rel.split('/')[0]);
-		const file = {p: rel, t: Math.floor(fs.statSync(full).mtimeMs), data: fs.readFileSync(full)};
+		let data = fs.readFileSync(full);
+		if (rel === 'pukiwiki.ini.php') {
+			const override = fs.readFileSync(overrideSrc, 'utf8').replace(/^<\?php/, '');
+			data = Buffer.concat([data, Buffer.from(`\n${override}`)]);
+		}
+		const file = {p: rel, t: Math.floor(fs.statSync(full).mtimeMs), data};
 		(isData ? seed : app).push(file);
 
 		if (!isData && STATIC_EXT.has(path.extname(entry.name).toLowerCase())) {

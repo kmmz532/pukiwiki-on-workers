@@ -9,6 +9,7 @@ pukiwiki/ - PukiWiki 本体
 config/
   settings.js - PHP のバージョン、キャッシュ、R2 の確認間隔など、ビルドと Worker で共通の設定
   php.ini - PHP の設定
+  pukiwiki.override.php - ビルド時に pukiwiki.ini.php の末尾へ追加する PukiWiki の設定
 src/
   index.js - リクエストの直列化、描画キャッシュ、競合時の再実行を担う Worker のエントリ
   php.js - isolate ごとに1つのインスタンスを再利用する php-cgi（wasm）のラッパー
@@ -43,6 +44,7 @@ Workers は実行時の wasm コンパイルを禁止しているため、`scrip
 - Workers では CPU 実行中に時計が進まず `uniqid()` などが待ち続けるため、glue の時計関数（`_emscripten_get_now`、`_emscripten_date_now`）を読み出すたびにわずかに進める。
 - `addFunction` が生成する関数ラッパーの wasm はビルド時に事前生成し、未知のシグネチャがログに `関数シグネチャ "…" が事前生成されていません` と出力された場合は、`scripts/harvest-signatures.mjs` に該当する操作を追加して再ビルドする。
 - 未ログインの閲覧で PukiWiki が作成する空のセッションは、Worker 側で破棄して Cookie を応答から除き、PukiWiki 本体には変更を加えない。
+- PukiWiki の設定は、ビルド時に `config/pukiwiki.override.php` を `pukiwiki.ini.php` の末尾へ追加して上書きし、PukiWiki 本体には変更を加えない。
 
 ## 開発
 ```sh
@@ -56,6 +58,8 @@ npx wrangler r2 bucket create pukiwiki
 npx wrangler r2 bucket lifecycle add pukiwiki expire-sessions sessions/ --expire-days 2
 npm run deploy
 ```
+
+管理者パスワードは、手元では `.env` に、本番では Cloudflare の Worker の Variables and Secrets に `PUKIWIKI_ADMINPASS` として設定する。
 
 ## 制限
 - PHP インスタンスが1つであるため、isolate 内のリクエストは直列に処理する。
