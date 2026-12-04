@@ -158,7 +158,7 @@ async function handle({request, url, body, form, env, ctx, php, state, sessions,
 			sessions.load(bucket, cookie),
 		]);
 
-		const result = await php.run(cgiEnv(request, url, body, env), body);
+		const result = await runPhp(php, bucket, cgiEnv(request, url, body, env), body);
 		if (result.exitCode !== 0) console.error('php-cgi exit code', result.exitCode);
 		sessions.discardEmpty(result.headers);
 		await sessions.save(bucket);
@@ -212,7 +212,7 @@ async function prerender({targets, env, php, state, sessions}) {
 
 		const request = new Request(target, {headers: {'user-agent': 'Mozilla/5.0 (prerender)'}});
 		await state.ensure(bucket, lazyMatcher(target, new URLSearchParams(), false, state));
-		const result = await php.run(cgiEnv(request, target, new Uint8Array(0), env), new Uint8Array(0));
+		const result = await runPhp(php, bucket, cgiEnv(request, target, new Uint8Array(0), env), new Uint8Array(0));
 		sessions.discardEmpty(result.headers);
 		const changes = state.diff();
 		if (hasChanges(changes)) {
@@ -225,6 +225,27 @@ async function prerender({targets, env, php, state, sessions}) {
 		renderCache.set(key, entry);
 		await edgePut(target, key, entry);
 	}
+}
+
+const CONVERT_TIME = /(HTML convert time: )[0-9.]+( sec\.)/;
+
+/**
+ * PHP を実行し、ページに表示する描画時間（HTML convert time）を実際の値に置き換える。
+ * Workers では CPU の実行中に時計が進まず、I/O のたびに最後の I/O の時刻まで進むため、
+ * 実行後に R2 へ軽い問い合わせを行ってから経過時間を計る。
+ */
+async function runPhp(php, bucket, env, body) {
+	const started = Date.now();
+	const result = await php.run(env, body);
+	const type = result.headers.get('content-type');
+	if (type && !type.startsWith('text/html')) return result;
+
+	const html = new TextDecoder().decode(result.body);
+	if (!CONVERT_TIME.test(html)) return result;
+	await bucket.head(MANIFEST_KEY);
+	const elapsed = ((Date.now() - started) / 1000).toFixed(3);
+	result.body = new TextEncoder().encode(html.replace(CONVERT_TIME, `$1${elapsed}$2`));
+	return result;
 }
 
 const hasChanges = changes => changes.changed.length > 0 || changes.removed.length > 0;
