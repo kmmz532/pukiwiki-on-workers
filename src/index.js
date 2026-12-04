@@ -6,7 +6,7 @@ import assets from './assets.js';
 import seedBin from '../build/seed.bin';
 import {decodeArchive} from './archive.js';
 import {cacheTarget, lookup, store, encodePage} from './cache.js';
-import {DEFAULT_PAGE, REFRESH_INTERVAL, RENDER_CACHE_MAX_BODY} from '../config/settings.js';
+import {DEFAULT_PAGE, REFRESH_INTERVAL, RENDER_CACHE_MAX_BODY, DIRECT_ATTACH} from '../config/settings.js';
 
 const MAX_ATTEMPTS = 3;
 // 描画キャッシュのキーに使用する、携帯向けプロファイルの UA 判定（pukiwiki.ini.php の $agents の概略）
@@ -70,6 +70,11 @@ export default {
 		const started = Date.now();
 		const isWrite = request.method === 'POST';
 
+		if (!isWrite && DIRECT_ATTACH) {
+			const attachment = await serveAttachment(request, url, env.WIKI);
+			if (attachment) return withTiming(attachment, started);
+		}
+
 		const cookie = request.headers.get('cookie') ?? '';
 		// ログイン中の表示は、他の isolate でのログアウトなどを反映するためキャッシュしない
 		const cacheable = !isWrite && !/(?:^|;\s*)PHPSESSID=/.test(cookie);
@@ -91,6 +96,34 @@ export default {
 		return withTiming(response, started);
 	},
 };
+
+// R2 から直接返す添付画像の拡張子と Content-Type（SVG などスクリプトを含められる形式は PHP に任せる）
+const IMAGE_TYPES = {png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp'};
+
+/** ?plugin=ref&page=…&src=… の添付画像を、PHP を通さずに R2 から返す。対象外の場合は null を返す。 */
+async function serveAttachment(request, url, bucket) {
+	const params = url.searchParams;
+	if (params.get('plugin') !== 'ref' || [...params.keys()].sort().join(',') !== 'page,plugin,src') return null;
+	const page = params.get('page');
+	const file = params.get('src');
+	const type = IMAGE_TYPES[file.slice(file.lastIndexOf('.') + 1).toLowerCase()];
+	if (!page || !type) return null;
+
+	const ifNoneMatch = request.headers.get('if-none-match');
+	const obj = await bucket.get(`files/attach/${encodePage(page)}_${encodePage(file)}`,
+		ifNoneMatch ? {onlyIf: {etagDoesNotMatch: ifNoneMatch.replace(/^W\//, '').replace(/"/g, '')}} : undefined);
+	if (!obj) return null;
+
+	const headers = new Headers({
+		'Content-Type': type,
+		'Cache-Control': 'public, max-age=3600',
+		'ETag': obj.httpEtag,
+		'X-Content-Type-Options': 'nosniff',
+		'X-Wiki-Render': 'attachment',
+	});
+	if (!('body' in obj)) return new Response(null, {status: 304, headers});
+	return new Response(request.method === 'HEAD' ? null : obj.body, {headers});
+}
 
 function withTiming(response, started) {
 	response.headers.set('Server-Timing', `total;dur=${Date.now() - started}`);

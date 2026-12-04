@@ -25,3 +25,7 @@ export const SESSION_MAX_AGE = 24 * 3600 * 1000;
 // ページの表示のキャッシュの保持期間（秒）。ほかのページを編集しても無効にならないため、
 // 関連ページや経過時間の表示など、ほかのページや時刻に依存する部分はこの期間まで古いままになる。
 export const PAGE_CACHE_TTL = 10 * 60;
+
+// 添付画像（?plugin=ref）を PHP を通さずに R2 から直接返す。
+// PukiWiki の閲覧制限（$read_auth）を使用する場合は、制限を回避できてしまうため false にする。
+export const DIRECT_ATTACH = true;

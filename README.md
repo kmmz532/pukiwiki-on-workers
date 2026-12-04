@@ -11,7 +11,7 @@ config/
   php.ini - PHP の設定
   pukiwiki.override.php - ビルド時に pukiwiki.ini.php の末尾へ追加する PukiWiki の設定
 src/
-  index.js - リクエストの直列化、競合時の再実行を担う Worker のエントリ
+  index.js - リクエストの直列化、添付画像の配信、競合時の再実行を担う Worker のエントリ
   cache.js - メモリと Cache API による描画結果のキャッシュ
   php.js - isolate ごとに1つのインスタンスを再利用する php-cgi（wasm）のラッパー
   state.js - wiki/、backup/、attach/ などのデータと R2 の同期
@@ -41,6 +41,7 @@ scripts/
 - 関連ページや経過時間の表示など、ほかのページや時刻に依存する部分は、`PAGE_CACHE_TTL`（既定は10分）まで古いまま表示される場合がある。
 - isolate の起動時に PHP を立ち上げて代表的なページを描画し、wasm の遅延コンパイルを済ませる（起動時の処理は約 230 ms で、Workers の起動時間の上限に注意する）。
 - skin/ と image/ の静的ファイルは、Static Assets から直接返す。
+- 添付画像（`?plugin=ref`）は PHP を通さずに R2 から直接返し、閲覧制限（`$read_auth`）を使用する場合は `config/settings.js` の `DIRECT_ATTACH` を false にする。
 
 ### Workers 向けの対応
 Workers は実行時の wasm コンパイルを禁止しているため、`scripts/build.mjs` で php-cgi の glue にパッチを適用している。
