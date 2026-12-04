@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pukiwiki",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "build/public" // skin/*.css, image/* などはPHPを経由せず、そのまま返す
+  },
+  "r2_buckets": [
+    { "binding": "WIKI", "bucket_name": "pukiwiki" }
+  ],
+  "rules": [
+    { "type": "CompiledWasm", "globs": ["**/*.so"], "fallthrough": true },
+    { "type": "Data", "globs": ["**/*.bin"], "fallthrough": true },
+    { "type": "Text", "globs": ["**/*.ini"], "fallthrough": true }
+  ],
+  "observability": { "enabled": true }
+}
