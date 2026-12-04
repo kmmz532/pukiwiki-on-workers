@@ -21,3 +21,7 @@ export const EDGE_CACHE_TTL = 7 * 24 * 3600;
 
 // ログインセッションの有効期間（ミリ秒、config/php.ini の session.gc_maxlifetime と一致させる）
 export const SESSION_MAX_AGE = 24 * 3600 * 1000;
+
+// ページの表示のキャッシュの保持期間（秒）。ほかのページを編集しても無効にならないため、
+// 関連ページや経過時間の表示など、ほかのページや時刻に依存する部分はこの期間まで古いままになる。
+export const PAGE_CACHE_TTL = 10 * 60;

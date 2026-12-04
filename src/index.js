@@ -5,7 +5,8 @@ import {SessionStore} from './session.js';
 import assets from './assets.js';
 import seedBin from '../build/seed.bin';
 import {decodeArchive} from './archive.js';
-import {DEFAULT_PAGE, REFRESH_INTERVAL, RENDER_CACHE_ENTRIES, RENDER_CACHE_MAX_BODY, EDGE_CACHE_TTL} from '../config/settings.js';
+import {cacheTarget, lookup, store, encodePage} from './cache.js';
+import {DEFAULT_PAGE, REFRESH_INTERVAL, RENDER_CACHE_MAX_BODY} from '../config/settings.js';
 
 const MAX_ATTEMPTS = 3;
 // 描画キャッシュのキーに使用する、携帯向けプロファイルの UA 判定（pukiwiki.ini.php の $agents の概略）
@@ -13,8 +14,6 @@ const KEITAI_UA = /\b(?:Windows CE|NetFront|CNF|AveFront|AVE-Front|UP\.Browser|D
 
 let ready = null; // Promise<{php, state, sessions}>
 let queue = Promise.resolve();
-// GET の描画結果 (キーに manifest の etag を含めるため、更新後は参照されなくなる)
-const renderCache = new Map();
 
 // PHP インスタンスが1つであるため、isolate 内のリクエストは直列に処理する
 function exclusive(fn) {
@@ -70,23 +69,25 @@ export default {
 		}
 		const started = Date.now();
 		const isWrite = request.method === 'POST';
+
 		const cookie = request.headers.get('cookie') ?? '';
 		// ログイン中の表示は、他の isolate でのログアウトなどを反映するためキャッシュしない
 		const cacheable = !isWrite && !/(?:^|;\s*)PHPSESSID=/.test(cookie);
-		const cacheKey = `${url.href}\n${cookie}\n${KEITAI_UA.test(request.headers.get('user-agent') ?? '') ? 'k' : 'd'}`;
+		const keitai = KEITAI_UA.test(request.headers.get('user-agent') ?? '');
+		const variant = `${url.href}\n${cookie}\n${keitai ? 'k' : 'd'}`;
 
-		// 未ログインの閲覧では、PHP を起動する前にデータセンター共有のキャッシュを確認する
+		// 未ログインの閲覧では、PHP を実行する前にキャッシュを確認する
 		if (cacheable) {
-			const etag = await currentEtag(env.WIKI);
-			const hit = etag && await edgeGet(url, `${etag}\n${cacheKey}`);
-			if (hit) return withTiming(buildResponse(request, hit, 'edge'), started);
+			const meta = await currentMeta(env.WIKI);
+			const hit = meta.etag && await lookup(cacheTarget(meta, url, variant, keitai), url, meta.etag);
+			if (hit) return withTiming(buildResponse(request, hit, 'cache'), started);
 		}
 
 		const body = isWrite ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array(0);
 		const form = isWrite ? await parseForm(request.headers.get('content-type'), body) : new URLSearchParams();
 
 		const {php, state, sessions} = await boot();
-		const response = await exclusive(() => handle({request, url, body, form, env, ctx, php, state, sessions, isWrite, cookie, cacheable, cacheKey}));
+		const response = await exclusive(() => handle({request, url, body, form, env, ctx, php, state, sessions, isWrite, cookie, cacheable, variant, keitai}));
 		return withTiming(response, started);
 	},
 };
@@ -96,61 +97,44 @@ function withTiming(response, started) {
 	return response;
 }
 
-// manifest の etag（データの版）。PHP を起動していない isolate でも共有キャッシュを使えるよう、別に保持する。
-let knownEtag = null;
-let etagCheckedAt = 0;
+// manifest の版（etag とページごとの版）。データを展開せずにキャッシュを引けるよう、別に保持する。
+let meta = {etag: null, pages: null, pageSet: null};
+let metaCheckedAt = 0;
 
-async function currentEtag(bucket) {
-	if (Date.now() - etagCheckedAt < REFRESH_INTERVAL) return knownEtag;
-	const head = await bucket.head(MANIFEST_KEY);
-	rememberEtag(head?.etag ?? null);
-	return knownEtag;
+async function currentMeta(bucket) {
+	if (Date.now() - metaCheckedAt < REFRESH_INTERVAL) return meta;
+	const obj = meta.etag
+		? await bucket.get(MANIFEST_KEY, {onlyIf: {etagDoesNotMatch: meta.etag}})
+		: await bucket.get(MANIFEST_KEY);
+	if (!obj) {
+		rememberMeta({etag: null, pages: null, pageSet: null});
+	} else if ('body' in obj) {
+		const manifest = await obj.json();
+		rememberMeta({etag: obj.etag, pages: manifest.pages ?? null, pageSet: manifest.pageSet ?? null});
+	} else {
+		metaCheckedAt = Date.now();
+	}
+	return meta;
 }
 
-function rememberEtag(etag) {
-	knownEtag = etag;
-	etagCheckedAt = Date.now();
+function rememberMeta(next) {
+	meta = next;
+	metaCheckedAt = Date.now();
 }
 
-// データセンター共有のキャッシュ（Cache API）。キーに manifest の etag を含めるため、更新後は参照されなくなる。
-async function edgeRequest(url, key) {
-	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)));
-	const hex = [...digest].map(b => b.toString(16).padStart(2, '0')).join('');
-	return new Request(`${url.origin}/__render-cache/${hex}`);
-}
+const stateMeta = state => ({etag: state.etag, pages: state.pages, pageSet: state.pageSet});
 
-async function edgeGet(url, key) {
-	const res = await caches.default.match(await edgeRequest(url, key));
-	if (!res) return null;
-	const headers = new Headers(res.headers);
-	headers.delete('cache-control');
-	const original = res.headers.get('x-original-cache-control');
-	if (original) headers.set('Cache-Control', original);
-	headers.delete('x-original-cache-control');
-	return {status: res.status, headers: [...headers], body: new Uint8Array(await res.arrayBuffer())};
-}
-
-async function edgePut(url, key, entry) {
-	const headers = new Headers(entry.headers);
-	if (headers.has('cache-control')) headers.set('X-Original-Cache-Control', headers.get('cache-control'));
-	headers.set('Cache-Control', `public, max-age=${EDGE_CACHE_TTL}`);
-	await caches.default.put(await edgeRequest(url, key), new Response(entry.body, {status: entry.status, headers}));
-}
-
-async function handle({request, url, body, form, env, ctx, php, state, sessions, isWrite, cookie, cacheable, cacheKey}) {
+async function handle({request, url, body, form, env, ctx, php, state, sessions, isWrite, cookie, cacheable, variant, keitai}) {
 	const bucket = env.WIKI;
 
 	for (let attempt = 1; ; attempt++) {
 		await state.refresh(bucket, isWrite);
 
-		const key = `${state.etag}\n${cacheKey}`;
+		const current = stateMeta(state);
+		const target = cacheTarget(current, url, variant, keitai);
 		if (cacheable) {
-			const hit = renderCache.get(key);
-			if (hit) {
-				renderCache.delete(key);
-				renderCache.set(key, hit);
-				return buildResponse(request, hit, 'cache');
-			}
+			const hit = await lookup(target, url, current.etag, {memoryOnly: true});
+			if (hit) return buildResponse(request, hit, 'cache');
 		}
 
 		await Promise.all([
@@ -184,11 +168,9 @@ async function handle({request, url, body, form, env, ctx, php, state, sessions,
 
 		const entry = {status: result.status, headers: [...result.headers], body: result.body};
 		if (cacheable && !hasChanges(changes) && isCacheableResult(result)) {
-			renderCache.set(key, entry);
-			if (renderCache.size > RENDER_CACHE_ENTRIES) renderCache.delete(renderCache.keys().next().value);
-			if (state.hasManifest) ctx.waitUntil(edgePut(url, key, entry).catch(e => console.warn('edge cache put failed', e)));
+			store(target, url, current.etag, entry, ctx, {edge: state.hasManifest});
 		}
-		if (state.hasManifest) rememberEtag(state.etag);
+		if (state.hasManifest) rememberMeta(stateMeta(state));
 		if (isWrite && hasChanges(changes) && state.hasManifest) {
 			// 更新後の最初の閲覧に備え、よく閲覧されるページを先に描画してキャッシュする
 			const targets = [new URL('/', url), new URL('/?RecentChanges', url)];
@@ -207,8 +189,9 @@ async function prerender({targets, env, php, state, sessions}) {
 		if (target.pathname !== '/' || seen.has(target.href)) continue;
 		seen.add(target.href);
 		await state.refresh(bucket);
-		const key = `${state.etag}\n${target.href}\n\nd`; // 未ログイン（Cookie なし）かつ通常の UA 向け
-		if (renderCache.has(key)) continue;
+		const current = stateMeta(state);
+		const cache = cacheTarget(current, target, `${target.href}\n\nd`, false); // 未ログイン（Cookie なし）かつ通常の UA 向け
+		if (await lookup(cache, target, current.etag, {memoryOnly: true})) continue;
 
 		const request = new Request(target, {headers: {'user-agent': 'Mozilla/5.0 (prerender)'}});
 		await state.ensure(bucket, lazyMatcher(target, new URLSearchParams(), false, state));
@@ -222,8 +205,7 @@ async function prerender({targets, env, php, state, sessions}) {
 		}
 		if (!isCacheableResult(result)) continue;
 		const entry = {status: result.status, headers: [...result.headers], body: result.body};
-		renderCache.set(key, entry);
-		await edgePut(target, key, entry);
+		await store(cache, target, current.etag, entry);
 	}
 }
 
@@ -276,9 +258,6 @@ async function parseForm(contentType, body) {
 	}
 	return params;
 }
-
-// PukiWiki のファイル名のエンコード（strtoupper(bin2hex($page))）
-const encodePage = page => [...new TextEncoder().encode(page)].map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
 
 /** このリクエストで中身が必要になる遅延ファイル（添付ファイル、バックアップ）を選択する関数を返す */
 function lazyMatcher(url, form, isWrite, state) {

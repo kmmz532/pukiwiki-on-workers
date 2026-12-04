@@ -2,10 +2,11 @@
 //
 // R2 のレイアウト
 //   manifest.json           書き込みのコミット点で、etag による楽観ロックに使用する。
-//                           {shards: [シャードのキー × SHARDS], lazy: [{p, t, l}]}
+//                           {shards: [シャードのキー × SHARDS], lazy: [{p, t, l}], pages: {ページ名の16進: {v, s, w, d}}, pageSet}
 //   pack/<n>-<uuid>.bin.gz  小さなファイル（wiki/、diff/、cache/、counter/、attach/*.log）をパスのハッシュで
 //                           SHARDS 個に分割したアーカイブ。書き込み時は変更のあったシャードのみ新しいキーで作り直す。
 //   files/<path>            遅延ファイル（添付ファイルの本体、backup/）。1ファイルを1オブジェクトとして保存する。
+//                           pages はページごとの版（描画キャッシュの区別に使用する）。pageSet はページの一覧の版。
 //   pack.bin.gz             旧形式（単一の pack）。読み込みに対応し、次の書き込みで manifest 形式に移行する。
 //
 // isolate 内では MEMFS に展開した状態を保持し、manifest の etag のみを確認する。
@@ -29,15 +30,21 @@ const LEGACY = 'legacy';
 
 export const isLazy = p => p.startsWith('backup/') || (p.startsWith('attach/') && !p.endsWith('.log'));
 
-// パスからシャード番号を求める（FNV-1a ハッシュ）
-const shardOf = p => {
+// 文字列の FNV-1a ハッシュ
+const fnv1a = text => {
 	let h = 0x811c9dc5;
-	for (let i = 0; i < p.length; i++) {
-		h ^= p.charCodeAt(i);
+	for (let i = 0; i < text.length; i++) {
+		h ^= text.charCodeAt(i);
 		h = Math.imul(h, 0x01000193);
 	}
-	return (h >>> 0) % SHARDS;
+	return h >>> 0;
 };
+
+// パスからシャード番号を求める
+const shardOf = p => fnv1a(p) % SHARDS;
+
+// ほかのページの内容や一覧を表示するブロック型プラグイン。これを含むページはページごとにキャッシュしない。
+const DYNAMIC_PLUGIN = /^#(?:ls2?|include|includesubmenu|recent|popular|calendar\w*|online|counter|related|navi|tracker_list|bugtrack_list|pcomment|yetlist|showrss|lookup|random|versionlist|deleted|filelist|list|map)\b/m;
 
 export class WikiState {
 	constructor(php) {
@@ -47,6 +54,8 @@ export class WikiState {
 		this.known = new Map();                    // 最後に同期した時点の {path: {t, l, mt}}
 		this.loaded = new Set();                   // 中身を読み込み済みの遅延ファイル
 		this.placeholders = new Map();             // 未読み込みの遅延ファイル（フルパス -> {t, l}）
+		this.pages = null;                         // ページごとの版（manifest の pages）
+		this.pageSet = null;                       // ページの一覧の版（manifest の pageSet）
 		this.checkedAt = 0;                        // 最後に R2 を確認した時刻
 		this.patchStat();
 	}
@@ -145,10 +154,14 @@ export class WikiState {
 		for (const files of shards) this.writeShardFiles(files);
 		this.syncPlaceholders(manifest.lazy);
 		this.shardKeys = manifest.shards;
+		this.pages = manifest.pages ?? null;
+		this.pageSet = manifest.pageSet ?? null;
 		this.etag = obj.etag;
 	}
 
 	reset() {
+		this.pages = null;
+		this.pageSet = null;
 		for (const dir of DATA_DIRS) {
 			rmTree(this.FS, `${DOCROOT}/${dir}`);
 			this.FS.mkdirTree(`${DOCROOT}/${dir}`);
@@ -228,6 +241,37 @@ export class WikiState {
 	}
 
 	/**
+	 * ページごとの版を求める。
+	 * v は本文と添付ファイルの更新日時の最大値、s は本文のサイズ、w は本文の更新日時、d は動的なプラグインを含むかどうか。
+	 */
+	pageIndex(current) {
+		const pages = {};
+		for (const [p, st] of current) {
+			const wiki = p.match(/^wiki\/([0-9A-F]+)\.txt$/);
+			const attach = wiki ? null : p.match(/^attach\/([0-9A-F]+)_/);
+			const hex = wiki?.[1] ?? attach?.[1];
+			if (!hex) continue;
+			const entry = pages[hex] ??= {v: 0, s: 0, w: 0, d: 0};
+			entry.v = Math.max(entry.v, st.mt);
+			if (wiki) {
+				entry.w = st.mt;
+				entry.s = st.l;
+			}
+		}
+		for (const [hex, entry] of Object.entries(pages)) {
+			if (!entry.w) {
+				// 本文のない（削除済みのページの）添付ファイル
+				delete pages[hex];
+				continue;
+			}
+			const prev = this.pages?.[hex];
+			entry.d = prev && prev.w === entry.w && prev.s === entry.s ? prev.d
+				: Number(DYNAMIC_PLUGIN.test(this.FS.readFile(`${DOCROOT}/wiki/${hex}.txt`, {encoding: 'utf8'})));
+		}
+		return pages;
+	}
+
+	/**
 	 * 変更を R2 に書き込む。
 	 * @returns {Promise<boolean>} 他の isolate が先に書き込んでいた（競合した）場合は false
 	 */
@@ -271,7 +315,9 @@ export class WikiState {
 
 		const options = {httpMetadata: {contentType: 'application/json'}};
 		if (!migrating) options.onlyIf = {etagMatches: this.etag};
-		const result = await bucket.put(MANIFEST_KEY, JSON.stringify({shards: newKeys, lazy}), options);
+		const pages = this.pageIndex(current);
+		const pageSet = fnv1a(Object.keys(pages).sort().join(',')).toString(36);
+		const result = await bucket.put(MANIFEST_KEY, JSON.stringify({shards: newKeys, lazy, pages, pageSet}), options);
 		if (!result) {
 			await bucket.delete(written);
 			this.etag = null; // 次回の refresh で読み直す
@@ -288,6 +334,8 @@ export class WikiState {
 
 		this.etag = result.etag;
 		this.shardKeys = newKeys;
+		this.pages = pages;
+		this.pageSet = pageSet;
 		this.known = new Map();
 		for (const [p, st] of current) this.known.set(p, {t: st.mt, l: st.l, mt: st.mt});
 		for (const p of changed) if (isLazy(p)) this.loaded.add(p);
